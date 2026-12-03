@@ -1,4 +1,3 @@
-
 export function createAICommand({
   name,
   description,
@@ -17,21 +16,23 @@ export function createAICommand({
         return m.reply(`❌ Utilisation : ${usage}`);
       }
 
-      const apiKey = process.env.AI_API_KEY;
-      const baseURL = process.env.AI_BASE_URL;
-      const model = process.env.AI_MODEL;
+      const apiKey = process.env.AI_API_KEY?.trim();
+      const baseURL = process.env.AI_BASE_URL?.trim();
+      const model = process.env.AI_MODEL?.trim();
 
       if (!apiKey || !baseURL || !model) {
         return m.reply(
-          "❌ L'IA n'est pas encore configurée. " +
-          "L'administrateur doit ajouter les paramètres API."
+          "❌ L'IA n'est pas configurée. Vérifie les variables API dans Render."
         );
       }
 
-      try {
-        const endpoint =
-          `${baseURL.replace(/\/+$/, "")}/chat/completions`;
+      const cleanBaseURL = baseURL.replace(/\/+$/, "");
 
+      const endpoint = cleanBaseURL.endsWith("/chat/completions")
+        ? cleanBaseURL
+        : `${cleanBaseURL}/chat/completions`;
+
+      try {
         const response = await fetch(endpoint, {
           method: "POST",
           headers: {
@@ -51,28 +52,64 @@ export function createAICommand({
               }
             ],
             temperature: 0.7
-          })
+          }),
+          signal: AbortSignal.timeout(60000)
         });
 
-        const data = await response.json();
+        const raw = await response.text();
+
+        let data;
+
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          data = { error: { message: raw.slice(0, 500) } };
+        }
 
         if (!response.ok) {
-          console.error("AI API ERROR:", data);
+          console.error("AI API ERROR:", {
+            status: response.status,
+            endpoint,
+            model,
+            error: data
+          });
+
+          if (response.status === 401 || response.status === 403) {
+            return m.reply(
+              "❌ La clé API IA est refusée. Vérifie AI_API_KEY dans Render."
+            );
+          }
+
+          if (response.status === 404) {
+            return m.reply(
+              "❌ Modèle IA ou adresse API introuvable (404). Vérifie AI_BASE_URL et AI_MODEL dans Render."
+            );
+          }
+
+          if (response.status === 429) {
+            return m.reply(
+              "⏳ Le service IA est momentanément limité. Réessaie dans quelques instants."
+            );
+          }
+
           return m.reply(
             `❌ Service IA indisponible (erreur ${response.status}).`
           );
         }
 
-        const answer =
-          data.choices?.[0]?.message?.content?.trim();
+        const answer = data.choices?.[0]?.message?.content;
 
-        if (!answer) {
-          return m.reply("❌ L'IA n'a retourné aucune réponse.");
+        if (typeof answer !== "string" || !answer.trim()) {
+          console.error("AI EMPTY RESPONSE:", data);
+
+          return m.reply(
+            "❌ Le service IA n'a retourné aucune réponse exploitable."
+          );
         }
 
-        const output = answer.length > 3500
-          ? answer.slice(0, 3450) + "\n\n… Réponse raccourcie."
-          : answer;
+        const output = answer.trim().length > 3500
+          ? answer.trim().slice(0, 3450) + "\n\n… Réponse raccourcie."
+          : answer.trim();
 
         await m.reply(
           `╭─❖ 🧠 𝐓𝐇𝐄 𝐏𝐀𝐈𝐍 𝐀𝐈 ❖─╮\n\n${output}\n\n╰─────────────❖`
@@ -80,7 +117,16 @@ export function createAICommand({
 
       } catch (error) {
         console.error("AI COMMAND ERROR:", error);
-        await m.reply("❌ Impossible de contacter le service IA.");
+
+        if (error.name === "TimeoutError") {
+          return m.reply(
+            "⏳ Le service IA met trop de temps à répondre. Réessaie."
+          );
+        }
+
+        await m.reply(
+          "❌ Impossible de contacter le service IA. Vérifie la connexion du serveur."
+        );
       }
     }
   };
