@@ -1,4 +1,3 @@
-
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -294,21 +293,33 @@ function getDigits(value) {
 
 function getSender(mRaw, from) {
   if (from.endsWith("@g.us")) {
-    return mRaw.key?.participant || mRaw.participant || from;
+    return (
+      mRaw.key?.participant ||
+      mRaw.key?.participantAlt ||
+      mRaw.participant ||
+      mRaw.participantAlt ||
+      from
+    );
   }
 
-  return mRaw.key?.participant || mRaw.key?.remoteJid || from;
+  return (
+    mRaw.key?.participant ||
+    mRaw.key?.participantAlt ||
+    mRaw.key?.remoteJidAlt ||
+    mRaw.key?.remoteJid ||
+    from
+  );
 }
 
 function getSenderAliases(mRaw, sender) {
-  return [
+  return [...new Set([
     sender,
     mRaw.key?.participant,
     mRaw.key?.participantAlt,
     mRaw.key?.remoteJidAlt,
     mRaw.participant,
     mRaw.participantAlt
-  ].filter(Boolean);
+  ].filter(Boolean).map(value => String(value).trim()).filter(Boolean))];
 }
 
 function createMessageWrapper(sock, mRaw, from, body) {
