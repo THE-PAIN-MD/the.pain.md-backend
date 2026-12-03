@@ -50,6 +50,9 @@ let baileysVersion = null;
 let shuttingDown = false;
 let restorePromise = null;
 
+const CHANNEL_URL =
+  "https://whatsapp.com/channel/0029Vb7FTvDICVfgeK27ul2S";
+
 const SETTING_NAMES = [
   "mutedGroups",
   "antilinkGroups",
@@ -182,6 +185,65 @@ function rememberSessionOwner(session, sock) {
       ownerIdentitiesFound: session.owners.length
     },
     "Session owner identified"
+  );
+}
+
+/*
+ * THE PAIN MD — CONNECTION NOTICE
+ * Envoie un message sobre au compte WhatsApp connecté.
+ */
+async function sendConnectionNotice(session, sock) {
+  if (session.connectionNoticeSent) return;
+
+  const destination =
+    sock.user?.id ||
+    sock.user?.phoneNumber;
+
+  if (!destination) {
+    logger.warn(
+      { sessionId: session.id },
+      "Connection notice skipped: WhatsApp JID unavailable"
+    );
+    return;
+  }
+
+  const message = [
+    "╭━━━━━━━━━━━━━━━━━━━━╮",
+    "      ☠️ 𝐓𝐇𝐄 𝐏𝐀𝐈𝐍 𝐌𝐃 ☠️",
+    "╰━━━━━━━━━━━━━━━━━━━━╯",
+    "",
+    "⛓️ 𝐂𝐎𝐍𝐍𝐄𝐗𝐈𝐎𝐍 𝐄́𝐓𝐀𝐁𝐋𝐈𝐄",
+    "",
+    "Le système est opérationnel.",
+    "Votre session WhatsApp est maintenant active.",
+    "",
+    "┌───〔 𝐒𝐓𝐀𝐓𝐔𝐓 〕",
+    "│",
+    "├─ ◈ Session : ACTIVE",
+    `├─ ◈ Méthode : ${session.method === "qr" ? "QR CODE" : "PAIR CODE"}`,
+    "├─ ◈ Mode : PRIVATE",
+    "│",
+    "└──────────────",
+    "",
+    "Aucune célébration. Le travail continue.",
+    "Gardez le contrôle de votre session.",
+    "",
+    "╭───〔 𝐂𝐀𝐍𝐀𝐋 𝐎𝐅𝐅𝐈𝐂𝐈𝐄𝐋 〕",
+    "│",
+    `╰─ ${CHANNEL_URL}`,
+    "",
+    "> POWERED BY 🩸𝐓𝐇𝐄 𝐏𝐀𝐈𝐍🩸"
+  ].join("\n");
+
+  await sock.sendMessage(destination, {
+    text: message
+  });
+
+  session.connectionNoticeSent = true;
+
+  logger.info(
+    { sessionId: session.id },
+    "THE PAIN MD connection notice sent"
   );
 }
 
@@ -391,6 +453,15 @@ async function connectSocket(session) {
           { sessionId: session.id },
           "WhatsApp session connected"
         );
+
+        try {
+          await sendConnectionNotice(session, sock);
+        } catch (error) {
+          logger.error(
+            { err: error, sessionId: session.id },
+            "Could not send THE PAIN MD connection notice"
+          );
+        }
       }
 
       if (connection === "close") {
@@ -510,6 +581,8 @@ function createSessionObject({
     stopping: false,
     reconnectTimer: null,
     connectionId: null,
+
+    connectionNoticeSent: false,
 
     settings: null,
     mode: "private",
