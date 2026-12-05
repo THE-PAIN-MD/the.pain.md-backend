@@ -1,9 +1,10 @@
-
 import express from "express";
 import helmet from "helmet";
 
 import config from "./config.js";
+
 import sessionRoutes from "./routes/session.routes.js";
+import statsRoutes from "./routes/stats.routes.js";
 
 import {
   rejectCrossSiteWrites
@@ -40,11 +41,15 @@ const allowedOrigins = new Set(
 
 app.use((req, res, next) => {
   const origin = req.headers.origin;
+
   const normalizedOrigin = origin
     ? String(origin).replace(/\/$/, "")
     : null;
 
-  if (normalizedOrigin && allowedOrigins.has(normalizedOrigin)) {
+  if (
+    normalizedOrigin &&
+    allowedOrigins.has(normalizedOrigin)
+  ) {
     res.setHeader(
       "Access-Control-Allow-Origin",
       normalizedOrigin
@@ -114,6 +119,15 @@ app.get("/health", (_req, res) => {
 });
 
 // --------------------------------------------------
+// PUBLIC STATISTICS
+// --------------------------------------------------
+
+app.use(
+  "/api/v1/stats",
+  statsRoutes
+);
+
+// --------------------------------------------------
 // SESSION API
 // --------------------------------------------------
 
@@ -146,6 +160,7 @@ app.use((error, _req, res, _next) => {
 
   res.status(status).json({
     code: error.code || "INTERNAL_ERROR",
+
     message:
       status >= 500
         ? "The server could not complete the request."
