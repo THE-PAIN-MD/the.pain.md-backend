@@ -1,19 +1,20 @@
-
 export default {
   name: "sudo",
   category: "owner",
   ownerOnly: true,
+  description: "Ajouter un utilisateur SUDO",
+  usage: ".sudo 243XXXXXXXXX",
 
   async execute(sock, m, args, sessionContext) {
-    const number = (args[0] || "").replace(/\D/g, "");
+    const number = String(args[0] || "").replace(/\D/g, "");
 
-    if (!number) {
+    if (!number || number.length < 7) {
       return m.reply("Utilisation : .sudo 243XXXXXXXXX");
     }
 
     const settings = sessionContext.settings;
 
-    if (!settings?.sudoUsers) {
+    if (!(settings?.sudoUsers instanceof Set)) {
       return m.reply("❌ Système SUDO indisponible.");
     }
 
@@ -23,6 +24,15 @@ export default {
 
     settings.sudoUsers.add(number);
 
-    return m.reply(`✅ ${number} ajouté à la liste SUDO.`);
+    if (typeof sessionContext.saveSettings === "function") {
+      await sessionContext.saveSettings();
+    }
+
+    return m.reply(
+      `╭─❖ 👑 SUDO AJOUTÉ ❖─╮\n\n` +
+      `Numéro : ${number}\n` +
+      `Statut : AUTORISÉ\n\n` +
+      `╰─────────────❖`
+    );
   }
 };
