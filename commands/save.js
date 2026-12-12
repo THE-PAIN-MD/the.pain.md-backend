@@ -1,40 +1,42 @@
+import { downloadMediaMessage } from "@whiskeysockets/baileys";
 import { getQuotedMedia } from "../system/getQuotedMedia.js";
 
 export default {
   name: "save",
   category: "media",
-  description: "Vole le média vue unique et l'envoie en DM privé",
+  description: "Vole discrètement un média vue unique",
 
-  async execute(sock, m, args) {
-    const quotedMedia = getQuotedMedia(m);
-    
-    if (!quotedMedia) return m.reply("❌ Réponds à un média vue unique pour le voler en privé !");
-
-    const isViewOnce = m.quoted && (
-      m.quoted.message?.viewOnceMessage || 
-      m.quoted.message?.viewOnceMessageV2 || 
-      m.quoted.message?.viewOnceMessageV2Extension
-    );
-
-    if (!isViewOnce) return m.reply("❌ Ce n'est pas un média vue unique !");
-
-    const mediaType = quotedMedia.type;
-    const mediaData = quotedMedia.message;
-    const caption = mediaData.caption || "";
-    const targetJid = m.sender;
-
+  async execute(sock, m) {
     try {
-      if (mediaType === "image") {
-        await sock.sendMessage(targetJid, { image: { url: mediaData.url || mediaData.downloadURL }, caption: `🔒 *SAVED PRIVATELY* 🔒\n\n${caption}` });
-      } else if (mediaType === "video") {
-        await sock.sendMessage(targetJid, { video: { url: mediaData.url || mediaData.downloadURL }, caption: `🔒 *SAVED PRIVATELY* 🔒\n\n${caption}` });
-      } else if (mediaType === "audio") {
-        await sock.sendMessage(targetJid, { audio: { url: mediaData.url || mediaData.downloadURL }, mimetype: "audio/mpeg", ptt: true });
+      const quotedMedia = getQuotedMedia(m);
+      if (!quotedMedia || !quotedMedia.isViewOnce) return; // Silence total
+
+      const { type, fullMessage } = quotedMedia;
+
+      const quoted = {
+        key: {
+          remoteJid: m.chat,
+          fromMe: false,
+          id: m.raw?.message?.extendedTextMessage?.contextInfo?.stanzaId || m.quoted?.stanzaId,
+          participant: m.raw?.message?.extendedTextMessage?.contextInfo?.participant || m.quoted?.participant
+        },
+        message: fullMessage
+      };
+
+      const buffer = await downloadMediaMessage(quoted, "buffer", {}, { logger: console });
+      const caption = quotedMedia.message.caption || "";
+      const targetJid = m.sender;
+
+      if (type === "image") {
+        await sock.sendMessage(targetJid, { image: buffer, caption: `🔒 *SAVED PRIVATELY* 🔒\n\n${caption}` });
+      } else if (type === "video") {
+        await sock.sendMessage(targetJid, { video: buffer, caption: `🔒 *SAVED PRIVATELY* 🔒\n\n${caption}` });
+      } else if (type === "audio") {
+        await sock.sendMessage(targetJid, { audio: buffer, mimetype: "audio/mpeg", ptt: true });
       }
 
-      await m.reply("✅ Le secret a été transféré dans tes DM !");
-    } catch (e) {
-      return m.reply(`❌ Échec du vol : ${e.message}`);
+    } catch (error) {
+      console.error("[SAVE ERROR]", error);
     }
   }
 };
