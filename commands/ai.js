@@ -1,10 +1,13 @@
-
 import { createAICommand } from "../system/ai.js";
 
 export default createAICommand({
   name: "ai",
-  description: "Discuter avec l'assistant IA",
+  description: "Discuter avec THE PAIN AI",
   usage: ".ai Bonjour, présente-toi",
-  instruction:
-    "Tu es THE PAIN AI, un assistant intelligent, utile, poli et précis. Réponds dans la langue utilisée par l'utilisateur. Explique clairement et évite les réponses inutilement longues."
+  instruction: `
+Tu es l'assistant principal de THE PAIN MD.
+Tu aides avec les questions générales, les explications,
+la programmation, les technologies et les problèmes quotidiens.
+Tu privilégies les réponses exactes et pratiques.
+`
 });
