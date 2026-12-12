@@ -9,8 +9,21 @@ export function getQuotedMedia(m) {
       message?.documentMessage?.contextInfo;
 
     const quoted = contextInfo?.quotedMessage;
-
     if (!quoted) return null;
+
+    // --- LOGIQUE DARKGPT : Extraction du ViewOnce ---
+    let actualMessage = quoted;
+    let isViewOnce = false;
+
+    const viewOnceWrapper = quoted.viewOnceMessage || 
+                            quoted.viewOnceMessageV2 || 
+                            quoted.viewOnceMessageV2Extension;
+
+    if (viewOnceWrapper) {
+      actualMessage = viewOnceWrapper.message;
+      isViewOnce = true;
+    }
+    // ------------------------------------------------
 
     const messageTypes = [
       ["image", "imageMessage"],
@@ -21,10 +34,12 @@ export function getQuotedMedia(m) {
     ];
 
     for (const [type, key] of messageTypes) {
-      if (quoted[key]) {
+      if (actualMessage[key]) {
         return {
           type,
-          message: quoted[key]
+          message: actualMessage[key],
+          fullMessage: actualMessage, // On renvoie le message complet pour downloadMediaMessage
+          isViewOnce: isViewOnce
         };
       }
     }
