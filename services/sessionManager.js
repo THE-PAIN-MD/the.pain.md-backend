@@ -25,7 +25,8 @@ const makeWASocket =
 const {
   Browsers,
   DisconnectReason,
-  fetchLatestBaileysVersion
+  fetchLatestBaileysVersion,
+  jidNormalizedUser
 } = baileys;
 
 if (typeof makeWASocket !== "function") {
@@ -35,7 +36,8 @@ if (typeof makeWASocket !== "function") {
 if (
   !Browsers ||
   !DisconnectReason ||
-  typeof fetchLatestBaileysVersion !== "function"
+  typeof fetchLatestBaileysVersion !== "function" ||
+  typeof jidNormalizedUser !== "function"
 ) {
   throw new Error("Baileys: exports nécessaires manquants.");
 }
@@ -190,61 +192,101 @@ function rememberSessionOwner(session, sock) {
 
 /*
  * THE PAIN MD — CONNECTION NOTICE
- * Envoie un message sobre au compte WhatsApp connecté.
+ * Envoie un message privé au compte WhatsApp connecté.
  */
 async function sendConnectionNotice(session, sock) {
   if (session.connectionNoticeSent) return;
 
-  const destination =
-    sock.user?.id ||
-    sock.user?.phoneNumber;
-
-  if (!destination) {
-    logger.warn(
-      { sessionId: session.id },
-      "Connection notice skipped: WhatsApp JID unavailable"
-    );
-    return;
+  if (session.connectionNoticePromise) {
+    return session.connectionNoticePromise;
   }
 
-  const message = [
-    "╭━━━━━━━━━━━━━━━━━━━━╮",
-    "      ☠️ 𝐓𝐇𝐄 𝐏𝐀𝐈𝐍 𝐌𝐃 ☠️",
-    "╰━━━━━━━━━━━━━━━━━━━━╯",
-    "",
-    "⛓️ 𝐂𝐎𝐍𝐍𝐄𝐗𝐈𝐎𝐍 𝐄́𝐓𝐀𝐁𝐋𝐈𝐄",
-    "",
-    "Le système est opérationnel.",
-    "Votre session WhatsApp est maintenant active.",
-    "",
-    "┌───〔 𝐒𝐓𝐀𝐓𝐔𝐓 〕",
-    "│",
-    "├─ ◈ Session : ACTIVE",
-    `├─ ◈ Méthode : ${session.method === "qr" ? "QR CODE" : "PAIR CODE"}`,
-    "├─ ◈ Mode : PRIVATE",
-    "│",
-    "└──────────────",
-    "",
-    "Aucune célébration. Le travail continue.",
-    "Gardez le contrôle de votre session.",
-    "",
-    "╭───〔 𝐂𝐀𝐍𝐀𝐋 𝐎𝐅𝐅𝐈𝐂𝐈𝐄𝐋 〕",
-    "│",
-    `╰─ ${CHANNEL_URL}`,
-    "",
-    "> POWERED BY 🩸𝐓𝐇𝐄 𝐏𝐀𝐈𝐍🩸"
-  ].join("\n");
+  session.connectionNoticePromise = (async () => {
+    const user = sock.user || {};
 
-  await sock.sendMessage(destination, {
-    text: message
-  });
+    const rawDestination =
+      user.phoneNumber ||
+      session.phone ||
+      user.id;
 
-  session.connectionNoticeSent = true;
+    if (!rawDestination) {
+      throw new Error(
+        "Numéro/JID WhatsApp du compte connecté introuvable."
+      );
+    }
 
-  logger.info(
-    { sessionId: session.id },
-    "THE PAIN MD connection notice sent"
-  );
+    let destination;
+
+    if (String(rawDestination).includes("@")) {
+      destination = jidNormalizedUser(String(rawDestination));
+    } else {
+      const digits = String(rawDestination).replace(/\D/g, "");
+
+      if (!digits) {
+        throw new Error(
+          "Numéro WhatsApp invalide pour le message privé."
+        );
+      }
+
+      destination = `${digits}@s.whatsapp.net`;
+    }
+
+    if (
+      typeof destination !== "string" ||
+      !destination.includes("@")
+    ) {
+      throw new Error(
+        "Adresse WhatsApp de destination invalide."
+      );
+    }
+
+    const message = [
+      "╭━━━━━━━━━━━━━━━━━━━━╮",
+      "      ☠️ 𝐓𝐇𝐄 𝐏𝐀𝐈𝐍 𝐌𝐃 ☠️",
+      "╰━━━━━━━━━━━━━━━━━━━━╯",
+      "",
+      "⛓️ 𝐂𝐎𝐍𝐍𝐄𝐗𝐈𝐎𝐍 𝐑𝐄́𝐔𝐒𝐒𝐈𝐄",
+      "",
+      "Votre compte WhatsApp est maintenant connecté à THE PAIN MD.",
+      "Le système est opérationnel.",
+      "",
+      "┌───〔 𝐒𝐓𝐀𝐓𝐔𝐓 〕",
+      "│",
+      "├─ ◈ Session : ACTIVE",
+      `├─ ◈ Méthode : ${session.method === "qr" ? "QR CODE" : "PAIR CODE"}`,
+      "├─ ◈ Mode : PRIVATE",
+      "│",
+      "└──────────────",
+      "",
+      "Votre session est prête à fonctionner.",
+      "",
+      "╭───〔 𝐂𝐀𝐍𝐀𝐋 𝐎𝐅𝐅𝐈𝐂𝐈𝐄𝐋 〕",
+      "│",
+      `╰─ ${CHANNEL_URL}`,
+      "",
+      "> POWERED BY 🩸𝐓𝐇𝐄 𝐏𝐀𝐈𝐍🩸"
+    ].join("\n");
+
+    await sock.sendMessage(destination, {
+      text: message
+    });
+
+    session.connectionNoticeSent = true;
+
+    logger.info(
+      {
+        sessionId: session.id,
+        destination
+      },
+      "THE PAIN MD connection notice sent by private message"
+    );
+  })();
+
+  try {
+    await session.connectionNoticePromise;
+  } finally {
+    session.connectionNoticePromise = null;
+  }
 }
 
 async function deleteDefinitiveSession(
@@ -583,6 +625,7 @@ function createSessionObject({
     connectionId: null,
 
     connectionNoticeSent: false,
+    connectionNoticePromise: null,
 
     settings: null,
     mode: "private",
