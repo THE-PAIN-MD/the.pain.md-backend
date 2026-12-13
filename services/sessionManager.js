@@ -161,6 +161,69 @@ function isConnectionReplaced(error) {
   );
 }
 
+/*
+ * Retourne un JID de numéro classique uniquement.
+ * Un identifiant @lid ne doit jamais être transformé
+ * artificiellement en numéro @s.whatsapp.net.
+ */
+function getPhoneJid(value) {
+  if (typeof value !== "string" || !value.trim()) {
+    return null;
+  }
+
+  const raw = value.trim();
+
+  if (raw.includes("@")) {
+    const normalized = jidNormalizedUser(raw);
+
+    return normalized.endsWith("@s.whatsapp.net")
+      ? normalized
+      : null;
+  }
+
+  const digits = raw.replace(/\D/g, "");
+
+  if (digits.length < 7 || digits.length > 15) {
+    return null;
+  }
+
+  return `${digits}@s.whatsapp.net`;
+}
+
+/*
+ * Récupère le véritable JID du numéro connecté.
+ */
+function resolveConnectionDestination(session, sock) {
+  const user = sock.user || {};
+
+  // 1. Numéro WhatsApp fourni directement par Baileys.
+  const phoneNumberJid = getPhoneJid(user.phoneNumber);
+
+  if (phoneNumberJid) {
+    return phoneNumberJid;
+  }
+
+  // 2. Identifiant principal, uniquement s'il s'agit
+  //    d'un JID de numéro classique et non d'un @lid.
+  const userIdJid = getPhoneJid(user.id);
+
+  if (userIdJid) {
+    return userIdJid;
+  }
+
+  // 3. Pour Pair Code uniquement, session.phone provient
+  //    du numéro saisi lors de la demande du code.
+  if (session.method === "pair") {
+    const pairingPhoneJid = getPhoneJid(session.phone);
+
+    if (pairingPhoneJid) {
+      return pairingPhoneJid;
+    }
+  }
+
+  return null;
+}
+
 function rememberSessionOwner(session, sock) {
   const user = sock.user || {};
 
@@ -172,19 +235,20 @@ function rememberSessionOwner(session, sock) {
 
   session.owners = [...new Set(identities)];
 
-  const primary = user.id || user.phoneNumber;
+  // Ne conserve comme numéro que les identifiants PN valides.
+  const phoneJid =
+    getPhoneJid(user.phoneNumber) ||
+    getPhoneJid(user.id);
 
-  if (primary) {
-    session.phone = String(primary)
-      .split("@")[0]
-      .split(":")[0]
-      .replace(/\D/g, "");
+  if (phoneJid) {
+    session.phone = phoneJid.split("@")[0];
   }
 
   logger.info(
     {
       sessionId: session.id,
-      ownerIdentitiesFound: session.owners.length
+      ownerIdentitiesFound: session.owners.length,
+      hasPhoneNumber: Boolean(phoneJid)
     },
     "Session owner identified"
   );
@@ -202,42 +266,21 @@ async function sendConnectionNotice(session, sock) {
   }
 
   session.connectionNoticePromise = (async () => {
-    const user = sock.user || {};
+    const destination =
+      resolveConnectionDestination(session, sock);
 
-    const rawDestination =
-      user.phoneNumber ||
-      session.phone ||
-      user.id;
-
-    if (!rawDestination) {
-      throw new Error(
-        "Numéro/JID WhatsApp du compte connecté introuvable."
+    if (!destination) {
+      logger.warn(
+        {
+          sessionId: session.id,
+          userId: sock.user?.id || null,
+          hasPhoneNumber: Boolean(sock.user?.phoneNumber),
+          method: session.method
+        },
+        "Connection notice skipped: valid phone JID unavailable"
       );
-    }
 
-    let destination;
-
-    if (String(rawDestination).includes("@")) {
-      destination = jidNormalizedUser(String(rawDestination));
-    } else {
-      const digits = String(rawDestination).replace(/\D/g, "");
-
-      if (!digits) {
-        throw new Error(
-          "Numéro WhatsApp invalide pour le message privé."
-        );
-      }
-
-      destination = `${digits}@s.whatsapp.net`;
-    }
-
-    if (
-      typeof destination !== "string" ||
-      !destination.includes("@")
-    ) {
-      throw new Error(
-        "Adresse WhatsApp de destination invalide."
-      );
+      return;
     }
 
     const message = [
@@ -254,7 +297,7 @@ async function sendConnectionNotice(session, sock) {
       "│",
       "├─ ◈ Session : ACTIVE",
       `├─ ◈ Méthode : ${session.method === "qr" ? "QR CODE" : "PAIR CODE"}`,
-      "├─ ◈ Mode : PRIVATE",
+      `├─ ◈ Mode : ${session.mode === "public" ? "PUBLIC" : "PRIVATE"}`,
       "│",
       "└──────────────",
       "",
@@ -267,19 +310,40 @@ async function sendConnectionNotice(session, sock) {
       "> POWERED BY 🩸𝐓𝐇𝐄 𝐏𝐀𝐈𝐍🩸"
     ].join("\n");
 
-    await sock.sendMessage(destination, {
-      text: message
-    });
-
-    session.connectionNoticeSent = true;
-
     logger.info(
       {
         sessionId: session.id,
         destination
       },
-      "THE PAIN MD connection notice sent by private message"
+      "Attempting THE PAIN MD connection notice"
     );
+
+    try {
+      await sock.sendMessage(destination, {
+        text: message
+      });
+
+      session.connectionNoticeSent = true;
+
+      logger.info(
+        {
+          sessionId: session.id,
+          destination
+        },
+        "THE PAIN MD connection notice sent by private message"
+      );
+    } catch (error) {
+      logger.error(
+        {
+          err: error,
+          sessionId: session.id,
+          destination
+        },
+        "THE PAIN MD connection notice delivery failed"
+      );
+
+      throw error;
+    }
   })();
 
   try {
