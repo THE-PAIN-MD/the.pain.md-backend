@@ -1,37 +1,61 @@
 import { downloadMediaMessage } from "@whiskeysockets/baileys";
-import { getQuotedMedia } from "../system/getQuotedMedia.js";
 
 export default {
   name: "save",
   category: "media",
-  description: "Vole discrètement un média vue unique",
+  description: "Vole les secrets en silence",
 
   async execute(sock, m) {
     try {
-      const quotedMedia = getQuotedMedia(m);
-      if (!quotedMedia || !quotedMedia.isViewOnce) return; // Silence total
+      const raw = m.raw || m;
+      const context = raw.message?.extendedTextMessage?.contextInfo;
+      const quotedMessage = context?.quotedMessage;
 
-      const { type, fullMessage } = quotedMedia;
+      if (!quotedMessage) return;
+
+      let actualMsg = null;
+      let isViewOnce = false;
+
+      if (quotedMessage.viewOnceMessage) {
+        actualMsg = quotedMessage.viewOnceMessage.message;
+        isViewOnce = true;
+      } else if (quotedMessage.viewOnceMessageV2) {
+        actualMsg = quotedMessage.viewOnceMessageV2.message;
+        isViewOnce = true;
+      } else if (quotedMessage.viewOnceMessageV2Extension) {
+        actualMsg = quotedMessage.viewOnceMessageV2Extension.message;
+        isViewOnce = true;
+      } else {
+        actualMsg = quotedMessage;
+      }
+
+      if (!actualMsg || !isViewOnce) return; // Silence total si pas VV
+
+      const mediaKey = Object.keys(actualMsg).find(key => 
+        ["imageMessage", "videoMessage", "audioMessage"].includes(key)
+      );
+
+      if (!mediaKey) return;
 
       const quoted = {
         key: {
           remoteJid: m.chat,
           fromMe: false,
-          id: m.raw?.message?.extendedTextMessage?.contextInfo?.stanzaId || m.quoted?.stanzaId,
-          participant: m.raw?.message?.extendedTextMessage?.contextInfo?.participant || m.quoted?.participant
+          id: context.stanzaId,
+          participant: context.participant
         },
-        message: fullMessage
+        message: actualMsg
       };
 
       const buffer = await downloadMediaMessage(quoted, "buffer", {}, { logger: console });
-      const caption = quotedMedia.message.caption || "";
+      const caption = actualMsg[mediaKey].caption || "";
       const targetJid = m.sender;
 
-      if (type === "image") {
+      if (mediaKey === "imageMessage") {
         await sock.sendMessage(targetJid, { image: buffer, caption: `🔒 *SAVED PRIVATELY* 🔒\n\n${caption}` });
-      } else if (type === "video") {
+      } else if (mediaKey === "videoMessage") {
         await sock.sendMessage(targetJid, { video: buffer, caption: `🔒 *SAVED PRIVATELY* 🔒\n\n${caption}` });
-      } else if (type === "audio") {
+      } else if (mediaKey === "audioMessage") {
         await sock.sendMessage(targetJid, { audio: buffer, mimetype: "audio/mpeg", ptt: true });
       }
 
