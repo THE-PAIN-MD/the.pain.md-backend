@@ -3,34 +3,25 @@ import { downloadMediaMessage } from "@whiskeysockets/baileys";
 export default {
   name: "save",
   category: "media",
-  description: "Vole les secrets en silence",
+  description: "Vole en silence",
 
   async execute(sock, m) {
     try {
-      const raw = m.raw || m;
-      const context = raw.message?.extendedTextMessage?.contextInfo;
-      const quotedMessage = context?.quotedMessage;
+      const mRaw = m.raw || m; 
+      const contextInfo = mRaw.message?.extendedTextMessage?.contextInfo || 
+                           mRaw.message?.imageMessage?.contextInfo || 
+                           mRaw.message?.videoMessage?.contextInfo;
 
+      const quotedMessage = contextInfo?.quotedMessage;
       if (!quotedMessage) return;
 
-      let actualMsg = null;
-      let isViewOnce = false;
+      const viewOnce = quotedMessage.viewOnceMessage || 
+                       quotedMessage.viewOnceMessageV2 || 
+                       quotedMessage.viewOnceMessageV2Extension;
 
-      if (quotedMessage.viewOnceMessage) {
-        actualMsg = quotedMessage.viewOnceMessage.message;
-        isViewOnce = true;
-      } else if (quotedMessage.viewOnceMessageV2) {
-        actualMsg = quotedMessage.viewOnceMessageV2.message;
-        isViewOnce = true;
-      } else if (quotedMessage.viewOnceMessageV2Extension) {
-        actualMsg = quotedMessage.viewOnceMessageV2Extension.message;
-        isViewOnce = true;
-      } else {
-        actualMsg = quotedMessage;
-      }
+      if (!viewOnce) return; // Silence total
 
-      if (!actualMsg || !isViewOnce) return; // Silence total si pas VV
-
+      const actualMsg = viewOnce.message;
       const mediaKey = Object.keys(actualMsg).find(key => 
         ["imageMessage", "videoMessage", "audioMessage"].includes(key)
       );
@@ -41,8 +32,8 @@ export default {
         key: {
           remoteJid: m.chat,
           fromMe: false,
-          id: context.stanzaId,
-          participant: context.participant
+          id: contextInfo.stanzaId,
+          participant: contextInfo.participant
         },
         message: actualMsg
       };
