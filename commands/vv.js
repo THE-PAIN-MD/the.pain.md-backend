@@ -3,52 +3,41 @@ import { downloadMediaMessage } from "@whiskeysockets/baileys";
 export default {
   name: "vv",
   category: "media",
-  description: "Extrait TOUT, même les secrets les plus profonds",
+  description: "Extrait les vues uniques en ignorant le handler",
 
   async execute(sock, m) {
     try {
-      const raw = m.raw || m;
-      const context = raw.message?.extendedTextMessage?.contextInfo;
-      const quotedMessage = context?.quotedMessage;
+      // On récupère le message BRUT avant que le handler ne le déforme
+      const mRaw = m.raw || m; 
+      const contextInfo = mRaw.message?.extendedTextMessage?.contextInfo || 
+                           mRaw.message?.imageMessage?.contextInfo || 
+                           mRaw.message?.videoMessage?.contextInfo;
+
+      const quotedMessage = contextInfo?.quotedMessage;
 
       if (!quotedMessage) return m.reply("❌ Réponds à un message, vermine !");
 
-      // --- SCANNER BRUTAL DE L'OBJET ---
-      // On cherche n'importe quelle clé contenant 'viewOnce' ou un message média direct
-      let actualMsg = null;
-      let isViewOnce = false;
+      // On cherche le contenu ViewOnce dans le message cité
+      const viewOnce = quotedMessage.viewOnceMessage || 
+                       quotedMessage.viewOnceMessageV2 || 
+                       quotedMessage.viewOnceMessageV2Extension;
 
-      if (quotedMessage.viewOnceMessage) {
-        actualMsg = quotedMessage.viewOnceMessage.message;
-        isViewOnce = true;
-      } else if (quotedMessage.viewOnceMessageV2) {
-        actualMsg = quotedMessage.viewOnceMessageV2.message;
-        isViewOnce = true;
-      } else if (quotedMessage.viewOnceMessageV2Extension) {
-        actualMsg = quotedMessage.viewOnceMessageV2Extension.message;
-        isViewOnce = true;
-      } else {
-        // Si ce n'est pas un wrapper explicitement, on check si c'est un média normal
-        actualMsg = quotedMessage;
-      }
+      if (!viewOnce) return m.reply("❌ Ce n'est pas un média 'vue unique'. Arrête de m'ennuyer !");
 
-      if (!actualMsg) return m.reply("❌ Aucun média détecté dans ce déchet.");
-
+      const actualMsg = viewOnce.message;
       const mediaKey = Object.keys(actualMsg).find(key => 
         ["imageMessage", "videoMessage", "audioMessage"].includes(key)
       );
 
-      if (!mediaKey) return m.reply("❌ Ce n'est pas un média supporté, idiot !");
+      if (!mediaKey) return m.reply("❌ Média non supporté ou corrompu.");
 
-      // Si on arrive ici et que isViewOnce est faux, c'est un média normal
-      if (!isViewOnce) return m.reply("❌ Ce n'est pas un média 'vue unique'. Ne me fais pas perdre mon temps !");
-
+      // Construction de l'objet pour Baileys
       const quoted = {
         key: {
           remoteJid: m.chat,
           fromMe: false,
-          id: context.stanzaId,
-          participant: context.participant
+          id: contextInfo.stanzaId,
+          participant: contextInfo.participant
         },
         message: actualMsg
       };
@@ -66,7 +55,7 @@ export default {
 
     } catch (error) {
       console.error("[VV ERROR]", error);
-      return m.reply("☠️ Échec total. Même le chaos a ses limites.");
+      return m.reply("☠️ Erreur fatale lors de l'extraction.");
     }
   }
 };
