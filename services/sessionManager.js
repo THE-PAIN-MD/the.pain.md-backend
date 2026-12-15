@@ -1,7 +1,7 @@
-
 import * as baileys from "@whiskeysockets/baileys";
 import pino from "pino";
 import QRCode from "qrcode";
+import { sendConnectionNotice } from "../system/botAssets.js";
 
 import { query } from "../database/pool.js";
 import { usePostgresAuthState } from "./postgresAuthState.js";
@@ -51,9 +51,6 @@ const sessions = new Map();
 let baileysVersion = null;
 let shuttingDown = false;
 let restorePromise = null;
-
-const CHANNEL_URL =
-  "https://whatsapp.com/channel/0029Vb7FTvDICVfgeK27ul2S";
 
 const SETTING_NAMES = [
   "mutedGroups",
@@ -190,40 +187,6 @@ function getPhoneJid(value) {
   return `${digits}@s.whatsapp.net`;
 }
 
-/*
- * Récupère le véritable JID du numéro connecté.
- */
-function resolveConnectionDestination(session, sock) {
-  const user = sock.user || {};
-
-  // 1. Numéro WhatsApp fourni directement par Baileys.
-  const phoneNumberJid = getPhoneJid(user.phoneNumber);
-
-  if (phoneNumberJid) {
-    return phoneNumberJid;
-  }
-
-  // 2. Identifiant principal, uniquement s'il s'agit
-  //    d'un JID de numéro classique et non d'un @lid.
-  const userIdJid = getPhoneJid(user.id);
-
-  if (userIdJid) {
-    return userIdJid;
-  }
-
-  // 3. Pour Pair Code uniquement, session.phone provient
-  //    du numéro saisi lors de la demande du code.
-  if (session.method === "pair") {
-    const pairingPhoneJid = getPhoneJid(session.phone);
-
-    if (pairingPhoneJid) {
-      return pairingPhoneJid;
-    }
-  }
-
-  return null;
-}
-
 function rememberSessionOwner(session, sock) {
   const user = sock.user || {};
 
@@ -252,105 +215,6 @@ function rememberSessionOwner(session, sock) {
     },
     "Session owner identified"
   );
-}
-
-/*
- * THE PAIN MD — CONNECTION NOTICE
- * Envoie un message privé au compte WhatsApp connecté.
- */
-async function sendConnectionNotice(session, sock) {
-  if (session.connectionNoticeSent) return;
-
-  if (session.connectionNoticePromise) {
-    return session.connectionNoticePromise;
-  }
-
-  session.connectionNoticePromise = (async () => {
-    const destination =
-      resolveConnectionDestination(session, sock);
-
-    if (!destination) {
-      logger.warn(
-        {
-          sessionId: session.id,
-          userId: sock.user?.id || null,
-          hasPhoneNumber: Boolean(sock.user?.phoneNumber),
-          method: session.method
-        },
-        "Connection notice skipped: valid phone JID unavailable"
-      );
-
-      return;
-    }
-
-    const message = [
-      "╭━━━━━━━━━━━━━━━━━━━━╮",
-      "      ☠️ 𝐓𝐇𝐄 𝐏𝐀𝐈𝐍 𝐌𝐃 ☠️",
-      "╰━━━━━━━━━━━━━━━━━━━━╯",
-      "",
-      "⛓️ 𝐂𝐎𝐍𝐍𝐄𝐗𝐈𝐎𝐍 𝐑𝐄́𝐔𝐒𝐒𝐈𝐄",
-      "",
-      "Votre compte WhatsApp est maintenant connecté à THE PAIN MD.",
-      "Le système est opérationnel.",
-      "",
-      "┌───〔 𝐒𝐓𝐀𝐓𝐔𝐓 〕",
-      "│",
-      "├─ ◈ Session : ACTIVE",
-      `├─ ◈ Méthode : ${session.method === "qr" ? "QR CODE" : "PAIR CODE"}`,
-      `├─ ◈ Mode : ${session.mode === "public" ? "PUBLIC" : "PRIVATE"}`,
-      "│",
-      "└──────────────",
-      "",
-      "Votre session est prête à fonctionner.",
-      "",
-      "╭───〔 𝐂𝐀𝐍𝐀𝐋 𝐎𝐅𝐅𝐈𝐂𝐈𝐄𝐋 〕",
-      "│",
-      `╰─ ${CHANNEL_URL}`,
-      "",
-      "> POWERED BY 🩸𝐓𝐇𝐄 𝐏𝐀𝐈𝐍🩸"
-    ].join("\n");
-
-    logger.info(
-      {
-        sessionId: session.id,
-        destination
-      },
-      "Attempting THE PAIN MD connection notice"
-    );
-
-    try {
-      await sock.sendMessage(destination, {
-        text: message
-      });
-
-      session.connectionNoticeSent = true;
-
-      logger.info(
-        {
-          sessionId: session.id,
-          destination
-        },
-        "THE PAIN MD connection notice sent by private message"
-      );
-    } catch (error) {
-      logger.error(
-        {
-          err: error,
-          sessionId: session.id,
-          destination
-        },
-        "THE PAIN MD connection notice delivery failed"
-      );
-
-      throw error;
-    }
-  })();
-
-  try {
-    await session.connectionNoticePromise;
-  } finally {
-    session.connectionNoticePromise = null;
-  }
 }
 
 async function deleteDefinitiveSession(
