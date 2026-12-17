@@ -1,3 +1,4 @@
+
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -250,21 +251,63 @@ export async function loadCommands(dir = "./commands") {
   }
 }
 
+/* ================================
+   MESSAGE DETECTION
+================================ */
+
 function unwrapMessage(message) {
   let current = message;
 
-  while (current) {
-    const wrapper =
-      current.ephemeralMessage?.message ||
-      current.viewOnceMessage?.message ||
-      current.viewOnceMessageV2?.message ||
-      current.viewOnceMessageV2Extension?.message;
-
-    if (!wrapper) break;
-    current = wrapper;
+  // Les messages éphémères ordinaires restent lisibles.
+  // Les messages à vue unique ne sont jamais déballés ici.
+  while (current?.ephemeralMessage?.message) {
+    current = current.ephemeralMessage.message;
   }
 
   return current || {};
+}
+
+function getViewOnceInfo(message) {
+  const wrappers = [
+    ["viewOnceMessage", message?.viewOnceMessage?.message],
+    ["viewOnceMessageV2", message?.viewOnceMessageV2?.message],
+    ["viewOnceMessageV2Extension", message?.viewOnceMessageV2Extension?.message]
+  ];
+
+  for (const [wrapper, inner] of wrappers) {
+    if (!inner) continue;
+
+    const mediaType =
+      inner.imageMessage ? "image" :
+      inner.videoMessage ? "video" :
+      inner.audioMessage ? "audio" :
+      inner.documentMessage ? "document" :
+      "unknown";
+
+    return {
+      isViewOnce: true,
+      wrapper,
+      mediaType
+    };
+  }
+
+  return {
+    isViewOnce: false,
+    wrapper: null,
+    mediaType: null
+  };
+}
+
+function getMediaType(message) {
+  const msg = unwrapMessage(message);
+
+  if (msg.imageMessage) return "image";
+  if (msg.videoMessage) return "video";
+  if (msg.audioMessage) return "audio";
+  if (msg.documentMessage) return "document";
+  if (msg.stickerMessage) return "sticker";
+
+  return null;
 }
 
 function getMessageText(message) {
@@ -283,6 +326,10 @@ function getMessageText(message) {
     ""
   );
 }
+
+/* ================================
+   IDENTITY
+================================ */
 
 function getDigits(value) {
   return String(value || "")
@@ -316,15 +363,50 @@ function getSenderAliases(mRaw, sender) {
     sender,
     mRaw.key?.participant,
     mRaw.key?.participantAlt,
+    mRaw.key?.remoteJid,
     mRaw.key?.remoteJidAlt,
     mRaw.participant,
     mRaw.participantAlt
   ].filter(Boolean).map(value => String(value).trim()).filter(Boolean))];
 }
 
+async function getResolvedSenderAliases(sock, mRaw, sender) {
+  const identities = new Set(
+    getSenderAliases(mRaw, sender)
+  );
+
+  const lidMapping = sock.signalRepository?.lidMapping;
+
+  if (typeof lidMapping?.getPNForLID !== "function") {
+    return [...identities];
+  }
+
+  for (const jid of [...identities]) {
+    if (!jid.endsWith("@lid")) continue;
+
+    try {
+      const phoneJid = await lidMapping.getPNForLID(jid);
+
+      if (phoneJid) {
+        identities.add(String(phoneJid));
+      }
+    } catch (err) {
+      console.log("🩸 LID mapping indisponible:", err.message);
+    }
+  }
+
+  return [...identities];
+}
+
+/* ================================
+   MESSAGE WRAPPER
+================================ */
+
 function createMessageWrapper(sock, mRaw, from, body) {
   const isGroup = from.endsWith("@g.us");
   const sender = getSender(mRaw, from);
+
+  const viewOnceInfo = getViewOnceInfo(mRaw.message);
   const msg = unwrapMessage(mRaw.message);
 
   const contextInfo =
@@ -340,9 +422,19 @@ function createMessageWrapper(sock, mRaw, from, body) {
     sender,
     senderAliases: getSenderAliases(mRaw, sender),
     isGroup,
+
+    isViewOnce: viewOnceInfo.isViewOnce,
+    viewOnceType: viewOnceInfo.mediaType,
+
+    mediaType: viewOnceInfo.isViewOnce
+      ? viewOnceInfo.mediaType
+      : getMediaType(mRaw.message),
+
     pushName: mRaw.pushName || mRaw.verifiedBizName || "Utilisateur",
     body,
+
     mentionedJid: contextInfo.mentionedJid || [],
+
     quoted: contextInfo.quotedMessage
       ? {
           message: contextInfo.quotedMessage,
@@ -350,6 +442,7 @@ function createMessageWrapper(sock, mRaw, from, body) {
           stanzaId: contextInfo.stanzaId
         }
       : null,
+
     reply: async text => {
       return sock.sendMessage(
         from,
@@ -359,6 +452,10 @@ function createMessageWrapper(sock, mRaw, from, body) {
     }
   };
 }
+
+/* ================================
+   PERMISSIONS
+================================ */
 
 function matchesIdentity(list, identities) {
   for (const identity of identities) {
@@ -381,31 +478,10 @@ function matchesIdentity(list, identities) {
   return false;
 }
 
-/*
- * Le compte WhatsApp connecté est propriétaire de sa session.
- * Les autres identités autorisées peuvent être ajoutées dans sessionContext.owners.
- */
-function isOwner(mRaw, sender, sessionContext = {}) {
-  if (mRaw?.key?.fromMe === true) {
-    return true;
-  }
-
-  const identities = getSenderAliases(mRaw, sender);
-
-  const owners = [
-    ...(Array.isArray(config.OWNERS) ? config.OWNERS : []),
-    ...(Array.isArray(sessionContext.owners)
-      ? sessionContext.owners
-      : [])
-  ];
-
-  return matchesIdentity(owners, identities);
-}
-
-function isSudo(settings, mRaw, sender) {
+function isSudo(settings, identities) {
   return matchesIdentity(
-    settings.sudoUsers,
-    getSenderAliases(mRaw, sender)
+    settings?.sudoUsers,
+    identities
   );
 }
 
@@ -469,6 +545,10 @@ function getCurrentMode(sessionContext = {}) {
   return mode === "public" ? "public" : "private";
 }
 
+/* ================================
+   AUTOMATIC FEATURES
+================================ */
+
 const spamState = new Map();
 
 async function handleAutomaticFeatures(
@@ -481,10 +561,24 @@ async function handleAutomaticFeatures(
 ) {
   const isGroup = from.endsWith("@g.us");
   const sender = getSender(mRaw, from);
-  const identities = getSenderAliases(mRaw, sender);
 
-  const owner = isOwner(mRaw, sender, sessionContext);
-  const sudo = isSudo(settings, mRaw, sender);
+  const identities = await getResolvedSenderAliases(
+    sock,
+    mRaw,
+    sender
+  );
+
+  const owner = matchesIdentity(
+    [
+      ...(Array.isArray(config.OWNERS) ? config.OWNERS : []),
+      ...(Array.isArray(sessionContext.owners)
+        ? sessionContext.owners
+        : [])
+    ],
+    identities
+  ) || mRaw?.key?.fromMe === true;
+
+  const sudo = isSudo(settings, identities);
 
   let roles = {
     metadata: null,
@@ -496,12 +590,19 @@ async function handleAutomaticFeatures(
     settings.antilinkGroups.has(from) ||
     settings.antispamGroups.has(from) ||
     settings.antibotGroups.has(from) ||
-    [...settings.antifakeGroups].some(item => item.startsWith(`${from}|`))
+    [...settings.antifakeGroups].some(item =>
+      item.startsWith(`${from}|`)
+    )
   );
 
   if (needsMetadata) {
     try {
-      roles = await getGroupRoles(sock, from, mRaw, sender);
+      roles = await getGroupRoles(
+        sock,
+        from,
+        mRaw,
+        sender
+      );
     } catch {}
   }
 
@@ -515,7 +616,10 @@ async function handleAutomaticFeatures(
   ) {
     if (roles.botAdmin) {
       try {
-        await sock.sendMessage(from, { delete: mRaw.key });
+        await sock.sendMessage(from, {
+          delete: mRaw.key
+        });
+
         await sock.sendMessage(from, {
           text: "🛡️ Les liens sont interdits aux membres. Les administrateurs sont exemptés."
         });
@@ -541,7 +645,10 @@ async function handleAutomaticFeatures(
 
     if (recent.length > 5 && roles.botAdmin) {
       try {
-        await sock.sendMessage(from, { delete: mRaw.key });
+        await sock.sendMessage(from, {
+          delete: mRaw.key
+        });
+
         await sock.sendMessage(from, {
           text: "🛡️ Ralentis : trop de messages envoyés en quelques secondes."
         });
@@ -557,11 +664,16 @@ async function handleAutomaticFeatures(
     !exempt &&
     roles.botAdmin
   ) {
-    const participant = getParticipant(roles.metadata, identities);
+    const participant = getParticipant(
+      roles.metadata,
+      identities
+    );
 
     if (participant?.isBot === true) {
       try {
-        await sock.sendMessage(from, { delete: mRaw.key });
+        await sock.sendMessage(from, {
+          delete: mRaw.key
+        });
       } catch {}
 
       return true;
@@ -583,7 +695,9 @@ async function handleAutomaticFeatures(
         !number.startsWith(allowedPrefix)
       ) {
         try {
-          await sock.sendMessage(from, { delete: mRaw.key });
+          await sock.sendMessage(from, {
+            delete: mRaw.key
+          });
         } catch {}
 
         return true;
@@ -604,7 +718,10 @@ async function handleAutomaticFeatures(
   }
 
   if (settings.autoreactChats.has(from)) {
-    const reactions = ["❤️", "🔥", "✨", "💯", "🩸", "⚡", "👀"];
+    const reactions = [
+      "❤️", "🔥", "✨", "💯", "🩸", "⚡", "👀"
+    ];
+
     const reaction = reactions[
       Math.floor(Math.random() * reactions.length)
     ];
@@ -622,6 +739,10 @@ async function handleAutomaticFeatures(
   return false;
 }
 
+/* ================================
+   COMMAND PERMISSIONS
+================================ */
+
 async function checkCommandPermissions(
   sock,
   from,
@@ -629,7 +750,12 @@ async function checkCommandPermissions(
   sender,
   command
 ) {
-  const roles = await getGroupRoles(sock, from, mRaw, sender);
+  const roles = await getGroupRoles(
+    sock,
+    from,
+    mRaw,
+    sender
+  );
 
   if (command.admin && !roles.actorAdmin) {
     return {
@@ -650,6 +776,7 @@ async function checkCommandPermissions(
 
 function findCommand(name) {
   const direct = commands[name];
+
   if (direct) return direct;
 
   return Object.values(commands).find(command =>
@@ -659,6 +786,10 @@ function findCommand(name) {
     )
   );
 }
+
+/* ================================
+   MAIN HANDLER
+================================ */
 
 export async function handleCommand(
   sock,
@@ -672,10 +803,22 @@ export async function handleCommand(
 
     if (!from || from === "status@broadcast") return;
 
+    const viewOnceInfo = getViewOnceInfo(mRaw.message);
+
+    // Reconnaissance des vues uniques sans accéder à leur contenu.
+    if (viewOnceInfo.isViewOnce) {
+      console.log(
+        `🩸 Vue unique détectée : ${viewOnceInfo.mediaType}`
+      );
+      return;
+    }
+
     const body = getMessageText(mRaw.message).trim();
+
     if (!body) return;
 
-    const settings = sessionContext.settings || createSessionSettings();
+    const settings =
+      sessionContext.settings || createSessionSettings();
 
     const autoRead =
       sessionContext.autoRead ??
@@ -707,22 +850,54 @@ export async function handleCommand(
     if (!body.startsWith(prefix)) return;
 
     const content = body.slice(prefix.length).trim();
+
     if (!content) return;
 
     const parts = content.split(/\s+/);
     const commandName = parts.shift()?.toLowerCase();
+
     if (!commandName) return;
 
     const args = parts;
     const command = findCommand(commandName);
+
     if (!command) return;
 
     const isGroup = from.endsWith("@g.us");
-    const m = createMessageWrapper(sock, mRaw, from, body);
+
+    const m = createMessageWrapper(
+      sock,
+      mRaw,
+      from,
+      body
+    );
+
     const sender = m.sender;
 
-    const owner = isOwner(mRaw, sender, sessionContext);
-    const sudo = isSudo(settings, mRaw, sender);
+    const senderIdentities = await getResolvedSenderAliases(
+      sock,
+      mRaw,
+      sender
+    );
+
+    const owner =
+      mRaw?.key?.fromMe === true ||
+      matchesIdentity(
+        [
+          ...(Array.isArray(config.OWNERS)
+            ? config.OWNERS
+            : []),
+          ...(Array.isArray(sessionContext.owners)
+            ? sessionContext.owners
+            : [])
+        ],
+        senderIdentities
+      );
+
+    const sudo = isSudo(
+      settings,
+      senderIdentities
+    );
 
     if (
       isGroup &&
@@ -733,7 +908,14 @@ export async function handleCommand(
       return;
     }
 
-    if (isBanned(settings, mRaw, sender)) return;
+    if (
+      matchesIdentity(
+        settings.bannedUsers,
+        senderIdentities
+      )
+    ) {
+      return;
+    }
 
     if (
       getCurrentMode(sessionContext) === "private" &&
@@ -744,11 +926,15 @@ export async function handleCommand(
     }
 
     if (command.groupOnly && !isGroup) {
-      return m.reply("🩸 Cette opération ne concerne que les groupes.");
+      return m.reply(
+        "🩸 Cette opération ne concerne que les groupes."
+      );
     }
 
     if (command.privateOnly && isGroup) {
-      return m.reply("☠️ Cette commande doit être utilisée en privé.");
+      return m.reply(
+        "☠️ Cette commande doit être utilisée en privé."
+      );
     }
 
     if (command.ownerOnly && !owner) {
@@ -758,12 +944,16 @@ export async function handleCommand(
     }
 
     if (command.sudoOnly && !owner && !sudo) {
-      return m.reply("🩸 Ton autorité ne suffit pas pour cette opération.");
+      return m.reply(
+        "🩸 Ton autorité ne suffit pas pour cette opération."
+      );
     }
 
     if (command.admin || command.botAdmin) {
       if (!isGroup) {
-        return m.reply("👥 Cette commande nécessite un groupe.");
+        return m.reply(
+          "👥 Cette commande nécessite un groupe."
+        );
       }
 
       try {
@@ -779,33 +969,59 @@ export async function handleCommand(
           return m.reply(permission.message);
         }
       } catch (err) {
-        console.log("🩸 Erreur permissions:", err.message);
-        return m.reply("🩸 Impossible de vérifier les permissions du groupe.");
+        console.log(
+          "🩸 Erreur permissions:",
+          err.message
+        );
+
+        return m.reply(
+          "🩸 Impossible de vérifier les permissions du groupe."
+        );
       }
     }
 
     try {
       await sock.sendMessage(from, {
-        react: { text: "🩸", key: mRaw.key }
+        react: {
+          text: "🩸",
+          key: mRaw.key
+        }
       });
     } catch {}
 
     try {
-      await command.execute(sock, m, args, sessionContext);
+      await command.execute(
+        sock,
+        m,
+        args,
+        sessionContext
+      );
 
-      await persistSessionSettings(settings, sessionContext);
+      await persistSessionSettings(
+        settings,
+        sessionContext
+      );
 
       try {
         await sock.sendMessage(from, {
-          react: { text: "🩸", key: mRaw.key }
+          react: {
+            text: "🩸",
+            key: mRaw.key
+          }
         });
       } catch {}
     } catch (err) {
-      console.log(`🩸 Erreur .${commandName}:`, err);
+      console.log(
+        `🩸 Erreur .${commandName}:`,
+        err
+      );
 
       try {
         await sock.sendMessage(from, {
-          react: { text: "❌", key: mRaw.key }
+          react: {
+            text: "❌",
+            key: mRaw.key
+          }
         });
       } catch {}
 
@@ -816,9 +1032,16 @@ export async function handleCommand(
       } catch {}
     }
   } catch (err) {
-    console.log("🩸 Handler Fatal Error:", err.message);
+    console.log(
+      "🩸 Handler Fatal Error:",
+      err.message
+    );
   }
 }
+
+/* ================================
+   GROUP PARTICIPANTS
+================================ */
 
 function getGroupMemberCount(metadata) {
   return metadata?.participants?.length || 0;
@@ -831,17 +1054,23 @@ export async function handleParticipantUpdate(
 ) {
   try {
     const { id, participants, action } = update;
-    const settings = sessionContext.settings || createSessionSettings();
+
+    const settings =
+      sessionContext.settings || createSessionSettings();
 
     if (!id || !id.endsWith("@g.us")) return;
 
     const metadata = await sock.groupMetadata(id).catch(() => null);
+
     if (!metadata) return;
 
     const groupName = metadata.subject || "Groupe";
     const memberCount = getGroupMemberCount(metadata);
 
-    if (action === "add" && settings.welcomeGroups.has(id)) {
+    if (
+      action === "add" &&
+      settings.welcomeGroups.has(id)
+    ) {
       for (const user of participants || []) {
         const number = getDigits(user);
 
@@ -864,7 +1093,10 @@ ${PAIN.footer}`,
       }
     }
 
-    if (action === "remove" && settings.goodbyeGroups.has(id)) {
+    if (
+      action === "remove" &&
+      settings.goodbyeGroups.has(id)
+    ) {
       const botId = sock.user?.id;
 
       for (const user of participants || []) {
@@ -896,7 +1128,10 @@ ${PAIN.footer}`,
       }
     }
   } catch (err) {
-    console.log("🩸 Participant Update:", err.message);
+    console.log(
+      "🩸 Participant Update:",
+      err.message
+    );
   }
 }
 
